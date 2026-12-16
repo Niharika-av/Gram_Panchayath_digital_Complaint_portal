@@ -4,7 +4,7 @@ import io
 import sqlite3
 import secrets
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 
@@ -16,14 +16,22 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
-DATABASE = BASE_DIR / "gramseva.db"
-UPLOAD_FOLDER = BASE_DIR / "uploads"
+# On Render, set GRAMSEVA_DATA_DIR=/var/data and attach a persistent disk there.
+# Locally, data stays in the project directory.
+DATA_DIR = Path(os.environ.get("GRAMSEVA_DATA_DIR", str(BASE_DIR))).expanduser()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATABASE = DATA_DIR / "gramseva.db"
+UPLOAD_FOLDER = DATA_DIR / "uploads"
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 OFFICIAL_EMAIL_DOMAIN = "@panchayath.gov.in"  # Example display only; not enforced
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("GRAMSEVA_SECRET_KEY", "change-this-development-secret")
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("RENDER", "").lower() == "true"
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 app.config["UPLOAD_FOLDER"] = str(UPLOAD_FOLDER)
 UPLOAD_FOLDER.mkdir(exist_ok=True)
@@ -34,7 +42,9 @@ STATUSES = ["Submitted", "Under Review", "In Progress", "Resolved", "Rejected"]
 
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE)
+        g.db = sqlite3.connect(DATABASE, timeout=30)
+        g.db.execute("PRAGMA journal_mode = WAL")
+        g.db.execute("PRAGMA busy_timeout = 30000")
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
@@ -292,6 +302,7 @@ def login():
         user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
         if user and user["role"] == "citizen" and check_password_hash(user["password_hash"], password):
             session.clear()
+            session.permanent = True
             session["user_id"] = user["id"]
             session["name"] = user["name"]
             session["role"] = user["role"]
@@ -447,8 +458,6 @@ def complaint_detail(complaint_id):
         abort(404)
     if session["role"] == "citizen" and complaint["user_id"] != session["user_id"]:
         abort(403)
-    if session["role"] == "official" and complaint["assigned_to"] != session["user_id"]:
-        abort(403)
     updates = db.execute("""
         SELECT cu.*, u.name AS actor_name FROM complaint_updates cu
         JOIN users u ON cu.changed_by=u.id WHERE cu.complaint_id=? ORDER BY cu.created_at ASC
@@ -500,23 +509,21 @@ def submit_feedback(complaint_id):
 @role_required("admin", "official")
 def admin_dashboard():
     db = get_db()
-    if session["role"] == "admin":
-        base_where, base_params = "", []
-    else:
-        base_where, base_params = " WHERE assigned_to=?", [session["user_id"]]
+    # Both administrators and officials can see every submitted complaint.
+    # Official recommendations still require administrator approval before publication.
+    base_where, base_params = "", []
     total = db.execute("SELECT COUNT(*) FROM complaints" + base_where, base_params).fetchone()[0]
     counts = {}
     for status in STATUSES:
         sql = "SELECT COUNT(*) FROM complaints WHERE status=?"
         params = [status]
-        if session["role"] == "official":
-            sql += " AND assigned_to=?"
-            params.append(session["user_id"])
+        # Official dashboard totals include all complaints, including unassigned ones.
         counts[status] = db.execute(sql, params).fetchone()[0]
     complaints = db.execute("""
-        SELECT c.*,u.name AS citizen_name FROM complaints c JOIN users u ON c.user_id=u.id
-    """ + ( " WHERE c.assigned_to=?" if session["role"] == "official" else "") + " ORDER BY c.created_at DESC LIMIT 10",
-        ([session["user_id"]] if session["role"] == "official" else [])).fetchall()
+        SELECT c.*,u.name AS citizen_name FROM complaints c
+        JOIN users u ON c.user_id=u.id
+        ORDER BY c.created_at DESC LIMIT 10
+    """).fetchall()
     category_counts = db.execute("SELECT category,COUNT(*) AS amount FROM complaints GROUP BY category").fetchall()
     officials = db.execute("SELECT id,name FROM users WHERE role='official' ORDER BY name").fetchall() if session["role"] == "admin" else []
     return render_template("admin_dashboard.html", total=total, counts=counts, complaints=complaints, category_counts=category_counts, officials=officials)
@@ -532,9 +539,6 @@ def manage_complaints():
     search = request.args.get("q", "").strip()
     query = "SELECT c.*,u.name AS citizen_name FROM complaints c JOIN users u ON c.user_id=u.id WHERE 1=1"
     params = []
-    if session["role"] == "official":
-        query += " AND c.assigned_to=?"
-        params.append(session["user_id"])
     if status in STATUSES:
         query += " AND c.status=?"
         params.append(status)
