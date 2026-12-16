@@ -583,7 +583,7 @@ def track():
                 SELECT cu.new_status, cu.remarks, cu.created_at, actor.name AS actor_name
                 FROM complaint_updates cu JOIN users actor ON actor.id=cu.changed_by
                 JOIN complaints c ON c.id=cu.complaint_id
-                WHERE c.complaint_code=? AND actor.role='admin' ORDER BY cu.created_at ASC, cu.id ASC
+                WHERE c.complaint_code=? ORDER BY cu.created_at ASC, cu.id ASC
             """, (code,)).fetchall()
     return render_template("track.html", complaint=complaint, updates=updates if complaint else [])
 
