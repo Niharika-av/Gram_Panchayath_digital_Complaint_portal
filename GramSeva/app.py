@@ -2,6 +2,7 @@ import os
 import csv
 import io
 import sqlite3
+import io
 import shutil
 import secrets
 import argparse
@@ -11,16 +12,24 @@ from pathlib import Path
 
 from flask import (
     Flask, render_template, request, redirect, url_for, flash,
-    session, g, abort, send_from_directory, make_response
+    session, g, abort, send_from_directory, send_file, make_response, has_app_context
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
 
 BASE_DIR = Path(__file__).resolve().parent
 # On Render, set GRAMSEVA_DATA_DIR=/var/data and attach a persistent disk there.
 # Locally, data stays in the project directory.
 DATA_DIR = Path(os.environ.get("GRAMSEVA_DATA_DIR", str(BASE_DIR))).expanduser()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DATABASE = DATA_DIR / "gramseva.db"
 UPLOAD_FOLDER = DATA_DIR / "uploads"
 
@@ -52,13 +61,70 @@ CATEGORIES = ["Roads", "Water Supply", "Sanitation", "Drainage", "Streetlights",
 STATUSES = ["Submitted", "Under Review", "In Progress", "Resolved", "Rejected"]
 
 
+class HybridRow(dict):
+    """A row that supports both SQLite-style row['name'] and row[0] access."""
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+def postgres_row(cursor, values):
+    return HybridRow((column.name, value) for column, value in zip(cursor.description, values))
+
+
+class PostgresCursor:
+    def __init__(self, cursor, lastrowid=None):
+        self.cursor = cursor
+        self.lastrowid = lastrowid
+
+    def fetchone(self):
+        row = self.cursor.fetchone()
+        return row
+
+    def fetchall(self):
+        return self.cursor.fetchall()
+
+    def __iter__(self):
+        return iter(self.cursor)
+
+
+class PostgresConnection:
+    def __init__(self, url):
+        if psycopg is None:
+            raise RuntimeError("PostgreSQL driver is missing. Install requirements.txt and redeploy.")
+        self.connection = psycopg.connect(url, row_factory=postgres_row)
+
+    def execute(self, sql, params=()):
+        statement = sql.strip()
+        wants_id = statement.lower().startswith("insert into complaints ")
+        if wants_id and " returning " not in statement.lower():
+            statement += " RETURNING id"
+        cursor = self.connection.cursor()
+        cursor.execute(statement.replace("?", "%s"), tuple(params or ()))
+        inserted_id = None
+        if wants_id:
+            result = cursor.fetchone()
+            inserted_id = result["id"] if result else None
+        return PostgresCursor(cursor, inserted_id)
+
+    def commit(self):
+        self.connection.commit()
+
+    def close(self):
+        self.connection.close()
+
+
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(DATABASE, timeout=30)
-        g.db.execute("PRAGMA journal_mode = WAL")
-        g.db.execute("PRAGMA busy_timeout = 30000")
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        if DATABASE_URL:
+            g.db = PostgresConnection(DATABASE_URL)
+        else:
+            g.db = sqlite3.connect(DATABASE, timeout=30)
+            g.db.execute("PRAGMA journal_mode = WAL")
+            g.db.execute("PRAGMA busy_timeout = 30000")
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
 
 
@@ -70,6 +136,54 @@ def close_db(error=None):
 
 
 def init_db():
+    if DATABASE_URL:
+        if psycopg is None:
+            raise RuntimeError("PostgreSQL is configured but psycopg is not installed.")
+        db = PostgresConnection(DATABASE_URL)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
+                phone TEXT NOT NULL, village TEXT NOT NULL, password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'citizen' CHECK(role IN ('citizen','official','admin')),
+                created_at TEXT NOT NULL, designation TEXT
+            );
+            CREATE TABLE IF NOT EXISTS complaints (
+                id SERIAL PRIMARY KEY, complaint_code TEXT NOT NULL UNIQUE,
+                user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL,
+                description TEXT NOT NULL, category TEXT NOT NULL, village TEXT NOT NULL,
+                location TEXT, latitude TEXT, longitude TEXT, image_filename TEXT,
+                resolution_image TEXT, status TEXT NOT NULL DEFAULT 'Submitted',
+                priority TEXT NOT NULL DEFAULT 'Normal', assigned_to INTEGER REFERENCES users(id),
+                official_remarks TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                resolved_at TEXT, proposed_status TEXT, proposed_remarks TEXT,
+                proposed_by INTEGER, proposed_at TEXT, proposed_resolution_image TEXT
+            );
+            CREATE TABLE IF NOT EXISTS complaint_updates (
+                id SERIAL PRIMARY KEY, complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+                changed_by INTEGER NOT NULL REFERENCES users(id), old_status TEXT,
+                new_status TEXT NOT NULL, remarks TEXT, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS notifications (
+                id SERIAL PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+                complaint_id INTEGER REFERENCES complaints(id) ON DELETE CASCADE,
+                message TEXT NOT NULL, is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS feedback (
+                id SERIAL PRIMARY KEY, complaint_id INTEGER NOT NULL UNIQUE REFERENCES complaints(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id), rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+                comment TEXT, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS uploaded_files (
+                filename TEXT PRIMARY KEY, content BYTEA NOT NULL, content_type TEXT, created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_complaints_user ON complaints(user_id);
+            CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
+            CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
+        """)
+        db.commit()
+        db.close()
+        return
+
     db = sqlite3.connect(DATABASE)
     db.execute("PRAGMA foreign_keys = ON")
     db.executescript("""
@@ -145,6 +259,13 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_complaints_user ON complaints(user_id);
     CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
     CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
+
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+        filename TEXT PRIMARY KEY,
+        content BLOB NOT NULL,
+        content_type TEXT,
+        created_at TEXT NOT NULL
+    );
     """)
     # Safe schema upgrades for databases created by earlier versions.
     user_columns = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
@@ -222,7 +343,15 @@ def save_image(file_storage, prefix):
         raise ValueError("Only PNG, JPG, JPEG and WEBP images are allowed.")
     safe = secure_filename(file_storage.filename)
     unique_name = f"{prefix}_{secrets.token_hex(8)}_{safe}"
-    file_storage.save(UPLOAD_FOLDER / unique_name)
+    content = file_storage.read()
+    if DATABASE_URL:
+        get_db().execute(
+            "INSERT INTO uploaded_files (filename,content,content_type,created_at) VALUES (?,?,?,?)",
+            (unique_name, content, file_storage.mimetype or "application/octet-stream", now_text())
+        )
+    else:
+        file_storage.stream.seek(0)
+        file_storage.save(UPLOAD_FOLDER / unique_name)
     return unique_name
 
 
@@ -268,7 +397,7 @@ def register():
             db.commit()
             flash("Account created. You can now log in.", "success")
             return redirect(url_for("login"))
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, psycopg.IntegrityError if psycopg else sqlite3.IntegrityError):
             flash("An account with this email already exists.", "danger")
     return render_template("register.html")
 
@@ -742,8 +871,8 @@ def uploaded_file(filename):
         ).fetchone()
     elif session.get("role") == "official":
         allowed = db.execute(
-            "SELECT 1 FROM complaints WHERE assigned_to=? AND (image_filename=? OR resolution_image=?) LIMIT 1",
-            (session["user_id"], filename, filename)
+            "SELECT 1 FROM complaints WHERE image_filename=? OR resolution_image=? LIMIT 1",
+            (filename, filename)
         ).fetchone()
     else:
         allowed = db.execute(
@@ -752,6 +881,13 @@ def uploaded_file(filename):
         ).fetchone()
     if not allowed:
         abort(403)
+    if DATABASE_URL:
+        stored = db.execute(
+            "SELECT content,content_type FROM uploaded_files WHERE filename=?",
+            (filename,)
+        ).fetchone()
+        if stored:
+            return send_file(io.BytesIO(stored["content"]), mimetype=stored["content_type"] or "application/octet-stream")
     return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
 
 
@@ -774,8 +910,10 @@ def create_admin(email, password, name="GramSeva Administrator"):
     email = (email or "").strip().lower()
     if not email or not password:
         raise ValueError("Admin email and password are required.")
-    db = sqlite3.connect(DATABASE)
-    db.execute("PRAGMA foreign_keys = ON")
+    db = get_db() if has_app_context() else (PostgresConnection(DATABASE_URL) if DATABASE_URL else sqlite3.connect(DATABASE))
+    if not DATABASE_URL:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.row_factory = sqlite3.Row
     existing = db.execute("SELECT id FROM users WHERE email=?", (email.lower(),)).fetchone()
     if existing:
         db.execute("UPDATE users SET role='admin' WHERE email=?", (email.lower(),))
