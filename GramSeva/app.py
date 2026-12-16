@@ -123,6 +123,16 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
     CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
     """)
+    # Safe schema upgrades for databases created by earlier versions.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(complaints)").fetchall()}
+    for column, definition in {
+        "proposed_status": "TEXT",
+        "proposed_remarks": "TEXT",
+        "proposed_by": "INTEGER",
+        "proposed_at": "TEXT",
+    }.items():
+        if column not in columns:
+            db.execute(f"ALTER TABLE complaints ADD COLUMN {column} {definition}")
     db.commit()
     db.close()
 
@@ -254,6 +264,24 @@ def login():
     return render_template("login.html")
 
 
+@app.route("/official-login", methods=["GET", "POST"])
+def official_login():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if user and user["role"] in ("official", "admin") and check_password_hash(user["password_hash"], password):
+            session.clear()
+            session["user_id"] = user["id"]
+            session["name"] = user["name"]
+            session["role"] = user["role"]
+            session["_csrf_token"] = secrets.token_hex(16)
+            flash(f"Welcome, {user['name']}!", "success")
+            return redirect(url_for("admin_dashboard"))
+        flash("Invalid government account credentials. Citizen accounts cannot use this portal.", "danger")
+    return render_template("official_login.html")
+
+
 @app.route("/logout", methods=["POST"])
 @login_required
 def logout():
@@ -350,14 +378,23 @@ def track():
     if request.method == "POST":
         code = request.form.get("complaint_code", "").strip().upper()
         phone = request.form.get("phone", "").strip()
-        complaint = get_db().execute("""
+        db = get_db()
+        complaint = db.execute("""
             SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.created_at,c.updated_at,c.official_remarks,c.resolved_at,u.phone
             FROM complaints c JOIN users u ON c.user_id=u.id
             WHERE c.complaint_code=? AND u.phone=?
         """, (code, phone)).fetchone()
         if not complaint:
             flash("No matching complaint found. Check the reference ID and registered mobile number.", "danger")
-    return render_template("track.html", complaint=complaint)
+        else:
+            # This history contains only changes approved by an administrator.
+            updates = db.execute("""
+                SELECT cu.new_status, cu.remarks, cu.created_at, actor.name AS actor_name
+                FROM complaint_updates cu JOIN users actor ON actor.id=cu.changed_by
+                JOIN complaints c ON c.id=cu.complaint_id
+                WHERE c.complaint_code=? ORDER BY cu.created_at ASC, cu.id ASC
+            """, (code,)).fetchall()
+    return render_template("track.html", complaint=complaint, updates=updates if complaint else [])
 
 
 @app.route("/complaint/<int:complaint_id>")
@@ -380,7 +417,10 @@ def complaint_detail(complaint_id):
     """, (complaint_id,)).fetchall()
     feedback = db.execute("SELECT * FROM feedback WHERE complaint_id=?", (complaint_id,)).fetchone()
     officials = db.execute("SELECT id,name FROM users WHERE role='official' ORDER BY name").fetchall() if session["role"] == "admin" else []
-    return render_template("complaint_detail.html", complaint=complaint, updates=updates, feedback=feedback, officials=officials)
+    proposal = None
+    if session["role"] == "admin" and complaint["proposed_by"]:
+        proposal = db.execute("SELECT name FROM users WHERE id=?", (complaint["proposed_by"],)).fetchone()
+    return render_template("complaint_detail.html", complaint=complaint, updates=updates, feedback=feedback, officials=officials, proposal=proposal)
 
 
 @app.route("/notifications")
@@ -493,9 +533,18 @@ def update_complaint(complaint_id):
         except ValueError as exc:
             flash(str(exc), "danger")
             return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+    if session["role"] == "official":
+        # Officials submit recommendations; citizens cannot see them until admin approval.
+        db.execute("""
+            UPDATE complaints SET proposed_status=?,proposed_remarks=?,proposed_by=?,proposed_at=? WHERE id=?
+        """, (status, remarks, session["user_id"], now_text(), complaint_id))
+        db.commit()
+        flash("Recommendation submitted to the higher official for approval. It is not yet visible to citizens.", "success")
+        return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
     resolved_at = now_text() if status == "Resolved" else None
     db.execute("""
-        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=? WHERE id=?
+        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=?,proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL WHERE id=?
     """, (status, remarks, resolution_image, now_text(), resolved_at, complaint_id))
     db.execute("""
         INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
@@ -504,6 +553,54 @@ def update_complaint(complaint_id):
     create_notification(complaint["user_id"], complaint_id, f"Complaint {complaint['complaint_code']} status updated to {status}.")
     db.commit()
     flash("Complaint updated and citizen notified.", "success")
+    return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
+
+@app.route("/admin/complaint/<int:complaint_id>/approve", methods=["POST"])
+@login_required
+@role_required("admin")
+def approve_official_update(complaint_id):
+    db = get_db()
+    complaint = db.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+    if not complaint:
+        abort(404)
+    proposed_status = complaint["proposed_status"]
+    if not proposed_status or proposed_status not in STATUSES:
+        flash("There is no valid pending recommendation to approve.", "warning")
+        return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+    remarks = complaint["proposed_remarks"] or ""
+    resolution_image = complaint["resolution_image"]
+    resolved_at = now_text() if proposed_status == "Resolved" else None
+    db.execute("""
+        UPDATE complaints SET status=?,official_remarks=?,updated_at=?,resolved_at=?,
+        proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL
+        WHERE id=?
+    """, (proposed_status, remarks, now_text(), resolved_at, complaint_id))
+    db.execute("""
+        INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
+        VALUES (?,?,?,?,?,?)
+    """, (complaint_id, session["user_id"], complaint["status"], proposed_status, remarks, now_text()))
+    create_notification(complaint["user_id"], complaint_id,
+        f"Your complaint {complaint['complaint_code']} has an approved update: {proposed_status}.")
+    db.commit()
+    flash("Official recommendation approved and published to citizen tracking.", "success")
+    return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
+
+@app.route("/admin/complaint/<int:complaint_id>/reject-recommendation", methods=["POST"])
+@login_required
+@role_required("admin")
+def reject_official_update(complaint_id):
+    db = get_db()
+    complaint = db.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+    if not complaint:
+        abort(404)
+    db.execute("""
+        UPDATE complaints SET proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL
+        WHERE id=?
+    """, (complaint_id,))
+    db.commit()
+    flash("Pending recommendation rejected. The citizen-facing status remains unchanged.", "info")
     return redirect(url_for("complaint_detail", complaint_id=complaint_id))
 
 
