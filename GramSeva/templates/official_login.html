@@ -11,15 +11,15 @@
   <div class="auth-card">
     <span class="eyebrow">GRAMSEVA GOVERNMENT WORKSPACE</span>
     <h2>Official sign in</h2>
-    <p class="muted">Use the official account created by the GramSeva administrator.</p>
+    <p class="muted">Use the official account created by the GramSeva administrator. Email must end in <b>@panchayath.gov.in</b>.</p>
     <form method="post" class="form-stack">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-      <label>Official email address<input type="email" name="email" placeholder="official@panchayat.gov.in" required></label>
+      <label>Official email address<input type="email" name="email" placeholder="name@panchayath.gov.in" pattern="^[A-Za-z0-9._%+-]+@panchayath\.gov\.in$" title="Use your authorized @panchayath.gov.in email address" required></label>
       <label>Password<input type="password" name="password" placeholder="Enter your password" required></label>
       <button class="btn btn-primary btn-full">Enter government workspace →</button>
     </form>
     <p class="auth-bottom"><a href="{{ url_for('login') }}">← Return to citizen login</a></p>
-    <p class="hint-box">Access is restricted to accounts with the Government Official or Administrator role. Citizens cannot sign in here.</p>
+    <p class="hint-box">Access is restricted to accounts with the Government Official or Administrator role. Citizens cannot sign in here. Example: name@panchayath.gov.in.</p>
   </div>
 </section>
 {% endblock %}
