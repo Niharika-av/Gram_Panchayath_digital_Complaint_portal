@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Official Registration{% endblock %}
+{% block content %}
+<section class="auth-layout">
+  <div class="auth-aside">
+    <span class="eyebrow eyebrow-light">GOVERNMENT OFFICIAL REGISTRATION</span>
+    <h1>Create your official GramSeva account.</h1>
+    <p>Use your real work details. Your account will be saved separately from citizen accounts and will open the official workspace after sign-in.</p>
+    <div class="auth-illustration">🏛️</div>
+  </div>
+  <div class="auth-card">
+    <span class="eyebrow">OFFICIAL ACCOUNT</span>
+    <h2>Official Sign Up</h2>
+    <p class="muted">Fill in the same basic details as citizen registration, plus your government designation.</p>
+    <form method="post" class="form-stack">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label>Full name<input name="name" placeholder="Enter your full name" required maxlength="100"></label>
+      <label>Official email address<input type="email" name="email" placeholder="name@panchayath.gov.in or other email" required></label>
+      <label>Mobile number<input name="phone" placeholder="10-digit mobile number" pattern="[0-9]{10}" title="Enter a 10-digit mobile number" required></label>
+      <label>Village / Panchayat office<input name="village" placeholder="Your village or office" required></label>
+      <label>Designation<input name="designation" placeholder="PDO, Secretary, Clerk, etc." required maxlength="100"></label>
+      <label>Password<input type="password" name="password" minlength="8" placeholder="At least 8 characters" required></label>
+      <label>Confirm password<input type="password" name="confirm_password" minlength="8" placeholder="Re-enter your password" required></label>
+      <button class="btn btn-primary btn-full">Create official account →</button>
+    </form>
+    <p class="auth-bottom">Already registered? <a href="{{ url_for('official_login') }}">Official sign in</a></p>
+    <p class="auth-bottom"><a href="{{ url_for('login') }}">← Citizen sign in</a></p>
+    <p class="hint-box">For a real government service, official registrations should be reviewed and verified by an administrator before access to sensitive complaint data is granted.</p>
+  </div>
+</section>
+{% endblock %}
