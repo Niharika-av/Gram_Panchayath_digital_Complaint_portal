@@ -92,6 +92,20 @@ python app.py create-admin
 ```
 Enter an admin email and a password of at least 12 characters. Keep these credentials private.
 
+### Deploying on Render and creating the administrator
+
+The SQLite database is created automatically when the application starts under Gunicorn. To create the first administrator on Render, open your Render service **Environment** settings and add:
+
+- `GRAMSEVA_ADMIN_EMAIL`: the administrator's email address.
+- `GRAMSEVA_ADMIN_PASSWORD`: a strong password of at least 12 characters.
+- `GRAMSEVA_SECRET_KEY`: a long random secret value.
+
+Save the environment variables and redeploy. The administrator account is created or promoted during application startup. Remove the admin email/password variables after the initial account has been created if you do not want them retained in the service environment. Keep the password private.
+
+The administrator signs in at `/official-login`. From the Admin Dashboard, use **Create government official account** to create official users. Assign complaints to officials. Officials submit recommended status updates from assigned complaint details; those recommendations remain pending until an administrator approves them. Only administrator-approved updates are published in **Track Complaint**.
+
+The public citizen login is separate at `/login`.
+
 ### 6. Start the website
 ```bash
 python app.py
