@@ -392,7 +392,7 @@ def track():
                 SELECT cu.new_status, cu.remarks, cu.created_at, actor.name AS actor_name
                 FROM complaint_updates cu JOIN users actor ON actor.id=cu.changed_by
                 JOIN complaints c ON c.id=cu.complaint_id
-                WHERE c.complaint_code=? ORDER BY cu.created_at ASC, cu.id ASC
+                WHERE c.complaint_code=? AND actor.role='admin' ORDER BY cu.created_at ASC, cu.id ASC
             """, (code,)).fetchall()
     return render_template("track.html", complaint=complaint, updates=updates if complaint else [])
 
@@ -622,6 +622,31 @@ def assign_complaint(complaint_id):
     return redirect(url_for("complaint_detail", complaint_id=complaint_id))
 
 
+@app.route("/admin/officials/create", methods=["POST"])
+@login_required
+@role_required("admin")
+def create_official_account():
+    name = request.form.get("name", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    phone = request.form.get("phone", "").strip()
+    village = request.form.get("village", "").strip()
+    password = request.form.get("password", "")
+    if not all([name, email, phone, village]) or len(password) < 12:
+        flash("Complete all official details and use a password of at least 12 characters.", "danger")
+        return redirect(url_for("admin_dashboard"))
+    db = get_db()
+    try:
+        db.execute("""
+            INSERT INTO users (name,email,phone,village,password_hash,role,created_at)
+            VALUES (?,?,?,?,?,'official',?)
+        """, (name, email, phone, village, generate_password_hash(password), now_text()))
+        db.commit()
+        flash("Government official account created. Share the login details securely.", "success")
+    except sqlite3.IntegrityError:
+        flash("An account with this email already exists.", "danger")
+    return redirect(url_for("admin_dashboard"))
+
+
 @app.route("/admin/citizens")
 @login_required
 @role_required("admin")
@@ -709,6 +734,13 @@ def create_admin(email, password, name="GramSeva Administrator"):
 # Initialize the database whenever this module is loaded, including under Gunicorn.
 # CREATE TABLE IF NOT EXISTS keeps this safe on subsequent application starts.
 init_db()
+
+# Optional one-time/managed admin bootstrap using Render environment variables.
+# Set both variables in Render to create or refresh the administrator account.
+_bootstrap_admin_email = os.environ.get("GRAMSEVA_ADMIN_EMAIL", "").strip().lower()
+_bootstrap_admin_password = os.environ.get("GRAMSEVA_ADMIN_PASSWORD", "")
+if _bootstrap_admin_email and _bootstrap_admin_password:
+    create_admin(_bootstrap_admin_email, _bootstrap_admin_password)
 
 
 if __name__ == "__main__":
