@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="hero-copy">
+    <span class="eyebrow"><span class="eyebrow-dot"></span> DIGITAL GRAM PANCHAYAT INITIATIVE</span>
+    <h1>Your village.<br><span class="text-green">Your voice.</span><br>Our responsibility.</h1>
+    <p class="hero-lead">Report local issues, follow every update and help make your village a better place — all from one simple platform.</p>
+    <div class="hero-actions"><a class="btn btn-primary btn-large" href="{{ url_for('new_complaint') if session.get('role') == 'citizen' else url_for('register') }}">＋ Register a complaint</a><a class="btn btn-light btn-large" href="{{ url_for('track') }}">Track complaint <span>↗</span></a></div>
+    <div class="trust-row"><div class="avatar-stack"><span>👩</span><span>👨</span><span>👩‍🌾</span></div><span>Building better villages through citizen participation</span></div>
+  </div>
+  <div class="hero-visual">
+    <div class="hero-orbit orbit-one"></div><div class="hero-orbit orbit-two"></div>
+    <div class="village-card">
+      <div class="village-sun"></div><div class="hill hill-back"></div><div class="hill hill-front"></div>
+      <div class="house house-one"><i></i></div><div class="house house-two"><i></i></div><div class="tree tree-one">♣</div><div class="tree tree-two">♣</div>
+      <div class="village-road"></div>
+      <div class="floating-note note-one"><span class="note-icon">✓</span><span><b>Complaint received</b><small>Reference ID generated</small></span></div>
+      <div class="floating-note note-two"><span class="note-icon note-blue">↗</span><span><b>Stay informed</b><small>Track status anytime</small></span></div>
+    </div>
+    <div class="hero-stamp">ग्राम<br><b>सेवा</b></div>
+  </div>
+</section>
+
+<section class="stats-strip">
+  <div><strong>{{ stats.total }}</strong><span>Complaints registered</span></div>
+  <div><strong>{{ stats.resolved }}</strong><span>Complaints resolved</span></div>
+  <div><strong>{{ stats.active }}</strong><span>Currently active</span></div>
+  <div><strong>24/7</strong><span>Online access</span></div>
+</section>
+
+<section class="section section-pad">
+  <div class="section-heading"><span class="eyebrow">WHAT CAN YOU REPORT?</span><h2>Every village issue <span class="text-green">matters.</span></h2><p>Choose a category and tell the Panchayat what needs attention.</p></div>
+  <div class="category-grid">
+    {% for icon,name,desc in [('🛣️','Roads','Damaged roads and pathways'),('💧','Water Supply','Water shortage and leakage'),('🧹','Sanitation','Waste collection and cleanliness'),('🌧️','Drainage','Blocked drains and flooding'),('💡','Streetlights','Non-working public lights'),('📌','Other Issues','Any other village concern')] %}
+    <div class="category-card"><span class="category-icon">{{ icon }}</span><h3>{{ name }}</h3><p>{{ desc }}</p></div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="how-section section-pad">
+  <div class="section-heading"><span class="eyebrow">SIMPLE PROCESS</span><h2>From problem to <span class="text-green">progress.</span></h2><p>Three simple steps connect citizens and Panchayat officials.</p></div>
+  <div class="steps-grid">
+    <article class="step-card"><span class="step-number">01</span><div class="step-icon">📝</div><h3>Submit</h3><p>Describe the issue, select its category and add a photo or location.</p></article>
+    <article class="step-card"><span class="step-number">02</span><div class="step-icon">🔎</div><h3>Track</h3><p>Use your complaint reference ID and registered mobile number to check progress.</p></article>
+    <article class="step-card"><span class="step-number">03</span><div class="step-icon">🌱</div><h3>Resolve</h3><p>Officials update the status and share remarks when the issue is addressed.</p></article>
+  </div>
+</section>
+
+<section class="impact-section section-pad">
+  <div class="impact-copy"><span class="eyebrow">OUR PURPOSE</span><h2>Better governance begins with <span class="text-green">being heard.</span></h2><p>GramSeva supports transparent and accountable local governance. It helps citizens report community problems and gives officials an organized way to manage and resolve them.</p><div class="sdg-pills"><span>♧ SDG 16 · Strong institutions</span><span>⌂ SDG 11 · Sustainable communities</span></div></div>
+  <div class="impact-card"><div class="impact-icon">🤝</div><h3>A stronger community, together.</h3><p>Every complaint creates an opportunity to improve public services and village life.</p><a href="{{ url_for('register') }}" class="text-link">Become a participating citizen →</a></div>
+</section>
+<section class="cta-band"><div><span class="eyebrow eyebrow-light">YOUR VOICE MAKES A DIFFERENCE</span><h2>See a problem? Help us fix it.</h2><p>Register today and take the first step towards a better village.</p></div><a class="btn btn-white btn-large" href="{{ url_for('register') }}">Join GramSeva →</a></section>
+{% endblock %}

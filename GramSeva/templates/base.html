@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="GramSeva digital complaint portal for Gram Panchayat communities.">
+  <title>{% block title %}GramSeva{% endblock %} | Digital Gram Panchayat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">G</span><span>Gram<span class="brand-green">Seva</span><small>YOUR VILLAGE, YOUR VOICE</small></span></a>
+  <button class="menu-toggle" id="menuToggle" aria-label="Toggle navigation">☰</button>
+  <nav class="nav-links" id="mainNav">
+    <a href="{{ url_for('index') }}">Home</a>
+    <a href="{{ url_for('track') }}">Track Complaint</a>
+    {% if session.get('role') == 'citizen' %}
+      <a href="{{ url_for('dashboard') }}">Dashboard</a>
+      <a href="{{ url_for('new_complaint') }}">Report an Issue</a>
+      <a href="{{ url_for('notifications') }}">Notifications</a>
+    {% elif session.get('role') in ['admin','official'] %}
+      <a href="{{ url_for('admin_dashboard') }}">Admin Panel</a>
+      <a href="{{ url_for('manage_complaints') }}">Complaints</a>
+    {% endif %}
+  </nav>
+  <div class="nav-actions">
+    {% if session.get('user_id') %}
+      <span class="user-chip">Hi, {{ session.get('name','User').split(' ')[0] }}</span>
+      <form method="post" action="{{ url_for('logout') }}" class="inline-form"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline btn-small">Logout</button></form>
+    {% else %}
+      <a class="btn btn-outline btn-small" href="{{ url_for('login') }}">Login</a>
+      <a class="btn btn-primary btn-small" href="{{ url_for('register') }}">Get Started</a>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-wrap">
+      {% for category, message in messages %}
+        <div class="flash flash-{{ category }}">{{ message }}<button type="button" class="flash-close" aria-label="Dismiss">×</button></div>
+      {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div><a class="brand footer-brand" href="{{ url_for('index') }}"><span class="brand-mark">G</span><span>Gram<span class="brand-green">Seva</span><small>YOUR VILLAGE, YOUR VOICE</small></span></a><p>Making village governance more accessible, transparent and accountable.</p></div>
+    <div><strong>Quick links</strong><a href="{{ url_for('track') }}">Track complaint</a><a href="{{ url_for('register') }}">Citizen registration</a><a href="{{ url_for('login') }}">Login</a></div>
+    <div><strong>Complaint categories</strong><span>Roads & infrastructure</span><span>Water supply</span><span>Sanitation & drainage</span><span>Streetlights</span></div>
+  </div>
+  <div class="footer-bottom">© 2026 GramSeva · Community project demonstration · Not an official government website</div>
+</footer>
+<button class="chat-launch" id="chatLaunch" aria-label="Open help assistant">✦</button>
+<section class="chat-panel" id="chatPanel" aria-label="GramSeva help assistant" hidden>
+  <div class="chat-head"><div><strong>GramSeva Help</strong><small>Quick answers for citizens</small></div><button id="chatClose" aria-label="Close">×</button></div>
+  <div class="chat-body" id="chatBody"><p class="bot-message">Namaskara! I can help you understand how to register and track a complaint.</p></div>
+  <form id="chatForm" class="chat-form"><input id="chatInput" placeholder="Ask about complaints..." autocomplete="off" required><button class="btn btn-primary">Send</button></form>
+</section>
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

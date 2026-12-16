@@ -1,0 +1,625 @@
+import os
+import csv
+import io
+import sqlite3
+import secrets
+import argparse
+from datetime import datetime
+from functools import wraps
+from pathlib import Path
+
+from flask import (
+    Flask, render_template, request, redirect, url_for, flash,
+    session, g, abort, send_from_directory, make_response
+)
+from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
+
+BASE_DIR = Path(__file__).resolve().parent
+DATABASE = BASE_DIR / "gramseva.db"
+UPLOAD_FOLDER = BASE_DIR / "uploads"
+ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("GRAMSEVA_SECRET_KEY", "change-this-development-secret")
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+app.config["UPLOAD_FOLDER"] = str(UPLOAD_FOLDER)
+UPLOAD_FOLDER.mkdir(exist_ok=True)
+
+CATEGORIES = ["Roads", "Water Supply", "Sanitation", "Drainage", "Streetlights", "Other"]
+STATUSES = ["Submitted", "Under Review", "In Progress", "Resolved", "Rejected"]
+
+
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DATABASE)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys = ON")
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(error=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    db = sqlite3.connect(DATABASE)
+    db.execute("PRAGMA foreign_keys = ON")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        phone TEXT NOT NULL,
+        village TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'citizen' CHECK(role IN ('citizen','official','admin')),
+        created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS complaints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        complaint_code TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        category TEXT NOT NULL,
+        village TEXT NOT NULL,
+        location TEXT,
+        latitude TEXT,
+        longitude TEXT,
+        image_filename TEXT,
+        resolution_image TEXT,
+        status TEXT NOT NULL DEFAULT 'Submitted',
+        priority TEXT NOT NULL DEFAULT 'Normal',
+        assigned_to INTEGER,
+        official_remarks TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resolved_at TEXT,
+        FOREIGN KEY(user_id) REFERENCES users(id),
+        FOREIGN KEY(assigned_to) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS complaint_updates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        complaint_id INTEGER NOT NULL,
+        changed_by INTEGER NOT NULL,
+        old_status TEXT,
+        new_status TEXT NOT NULL,
+        remarks TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(complaint_id) REFERENCES complaints(id) ON DELETE CASCADE,
+        FOREIGN KEY(changed_by) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        complaint_id INTEGER,
+        message TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id),
+        FOREIGN KEY(complaint_id) REFERENCES complaints(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        complaint_id INTEGER NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL,
+        rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+        comment TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(complaint_id) REFERENCES complaints(id) ON DELETE CASCADE,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_complaints_user ON complaints(user_id);
+    CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
+    CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
+    """)
+    db.commit()
+    db.close()
+
+
+def now_text():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def csrf_token():
+    if "_csrf_token" not in session:
+        session["_csrf_token"] = secrets.token_hex(16)
+    return session["_csrf_token"]
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+app.jinja_env.globals["categories"] = CATEGORIES
+app.jinja_env.globals["statuses"] = STATUSES
+
+
+@app.before_request
+def protect_post_requests():
+    if request.method == "POST":
+        token = request.form.get("_csrf_token", "")
+        if not token or token != session.get("_csrf_token"):
+            abort(400, description="Your form session expired. Please go back and try again.")
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("user_id"):
+            flash("Please log in to continue.", "warning")
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def role_required(*roles):
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if not session.get("user_id"):
+                flash("Please log in to continue.", "warning")
+                return redirect(url_for("login"))
+            if session.get("role") not in roles:
+                abort(403)
+            return view(*args, **kwargs)
+        return wrapped
+    return decorator
+
+
+def allowed_file(filename):
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def save_image(file_storage, prefix):
+    if not file_storage or not file_storage.filename:
+        return None
+    if not allowed_file(file_storage.filename):
+        raise ValueError("Only PNG, JPG, JPEG and WEBP images are allowed.")
+    safe = secure_filename(file_storage.filename)
+    unique_name = f"{prefix}_{secrets.token_hex(8)}_{safe}"
+    file_storage.save(UPLOAD_FOLDER / unique_name)
+    return unique_name
+
+
+def create_notification(user_id, complaint_id, message):
+    db = get_db()
+    db.execute(
+        "INSERT INTO notifications (user_id, complaint_id, message, created_at) VALUES (?, ?, ?, ?)",
+        (user_id, complaint_id, message, now_text())
+    )
+
+
+@app.route("/")
+def index():
+    db = get_db()
+    stats = {
+        "total": db.execute("SELECT COUNT(*) FROM complaints").fetchone()[0],
+        "resolved": db.execute("SELECT COUNT(*) FROM complaints WHERE status='Resolved'").fetchone()[0],
+        "active": db.execute("SELECT COUNT(*) FROM complaints WHERE status IN ('Submitted','Under Review','In Progress')").fetchone()[0],
+    }
+    return render_template("index.html", stats=stats)
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        phone = request.form.get("phone", "").strip()
+        village = request.form.get("village", "").strip()
+        password = request.form.get("password", "")
+        if not all([name, email, phone, village, password]):
+            flash("Please fill in all required fields.", "danger")
+            return render_template("register.html")
+        if len(password) < 8:
+            flash("Password must contain at least 8 characters.", "danger")
+            return render_template("register.html")
+        db = get_db()
+        try:
+            db.execute(
+                "INSERT INTO users (name,email,phone,village,password_hash,role,created_at) VALUES (?,?,?,?,?,'citizen',?)",
+                (name, email, phone, village, generate_password_hash(password), now_text())
+            )
+            db.commit()
+            flash("Account created. You can now log in.", "success")
+            return redirect(url_for("login"))
+        except sqlite3.IntegrityError:
+            flash("An account with this email already exists.", "danger")
+    return render_template("register.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        password = request.form.get("password", "")
+        user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        if user and check_password_hash(user["password_hash"], password):
+            session.clear()
+            session["user_id"] = user["id"]
+            session["name"] = user["name"]
+            session["role"] = user["role"]
+            session["_csrf_token"] = secrets.token_hex(16)
+            flash(f"Welcome, {user['name']}!", "success")
+            return redirect(url_for("admin_dashboard") if user["role"] in ("admin", "official") else url_for("dashboard"))
+        flash("Invalid email or password.", "danger")
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["POST"])
+@login_required
+def logout():
+    session.clear()
+    flash("You have been logged out.", "success")
+    return redirect(url_for("index"))
+
+
+@app.route("/dashboard")
+@login_required
+@role_required("citizen")
+def dashboard():
+    db = get_db()
+    uid = session["user_id"]
+    complaints = db.execute(
+        "SELECT * FROM complaints WHERE user_id=? ORDER BY created_at DESC LIMIT 8", (uid,)
+    ).fetchall()
+    counts = {}
+    for status in STATUSES:
+        counts[status] = db.execute(
+            "SELECT COUNT(*) FROM complaints WHERE user_id=? AND status=?", (uid, status)
+        ).fetchone()[0]
+    notifications = db.execute(
+        "SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 5", (uid,)
+    ).fetchall()
+    return render_template("dashboard.html", complaints=complaints, counts=counts, notifications=notifications)
+
+
+@app.route("/complaints/new", methods=["GET", "POST"])
+@login_required
+@role_required("citizen")
+def new_complaint():
+    if request.method == "POST":
+        title = request.form.get("title", "").strip()
+        description = request.form.get("description", "").strip()
+        category = request.form.get("category", "")
+        village = request.form.get("village", "").strip()
+        location = request.form.get("location", "").strip()
+        latitude = request.form.get("latitude", "").strip()
+        longitude = request.form.get("longitude", "").strip()
+        if not title or not description or category not in CATEGORIES or not village:
+            flash("Please complete the required fields.", "danger")
+            return render_template("new_complaint.html")
+        try:
+            image_name = save_image(request.files.get("image"), "complaint")
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("new_complaint.html")
+        db = get_db()
+        code = "GRM-" + datetime.now().strftime("%y%m%d") + "-" + secrets.token_hex(3).upper()
+        cur = db.execute("""
+            INSERT INTO complaints
+            (complaint_code,user_id,title,description,category,village,location,latitude,longitude,image_filename,status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,'Submitted',?,?)
+        """, (code, session["user_id"], title, description, category, village, location, latitude, longitude, image_name, now_text(), now_text()))
+        complaint_id = cur.lastrowid
+        db.execute(
+            "INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at) VALUES (?,?,NULL,'Submitted','Complaint registered successfully.',?)",
+            (complaint_id, session["user_id"], now_text())
+        )
+        create_notification(session["user_id"], complaint_id, f"Your complaint {code} has been registered.")
+        db.commit()
+        flash(f"Complaint submitted successfully. Your reference ID is {code}.", "success")
+        return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+    return render_template("new_complaint.html")
+
+
+@app.route("/my-complaints")
+@login_required
+@role_required("citizen")
+def my_complaints():
+    status = request.args.get("status", "")
+    category = request.args.get("category", "")
+    search = request.args.get("q", "").strip()
+    query = "SELECT * FROM complaints WHERE user_id=?"
+    params = [session["user_id"]]
+    if status in STATUSES:
+        query += " AND status=?"
+        params.append(status)
+    if category in CATEGORIES:
+        query += " AND category=?"
+        params.append(category)
+    if search:
+        query += " AND (complaint_code LIKE ? OR title LIKE ?)"
+        params.extend([f"%{search}%", f"%{search}%"])
+    query += " ORDER BY created_at DESC"
+    complaints = get_db().execute(query, params).fetchall()
+    return render_template("my_complaints.html", complaints=complaints, selected_status=status, selected_category=category, search=search)
+
+
+@app.route("/track", methods=["GET", "POST"])
+def track():
+    complaint = None
+    if request.method == "POST":
+        code = request.form.get("complaint_code", "").strip().upper()
+        phone = request.form.get("phone", "").strip()
+        complaint = get_db().execute("""
+            SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.created_at,c.updated_at,c.official_remarks,c.resolved_at,u.phone
+            FROM complaints c JOIN users u ON c.user_id=u.id
+            WHERE c.complaint_code=? AND u.phone=?
+        """, (code, phone)).fetchone()
+        if not complaint:
+            flash("No matching complaint found. Check the reference ID and registered mobile number.", "danger")
+    return render_template("track.html", complaint=complaint)
+
+
+@app.route("/complaint/<int:complaint_id>")
+@login_required
+def complaint_detail(complaint_id):
+    db = get_db()
+    complaint = db.execute("""
+        SELECT c.*, u.name AS citizen_name, u.phone AS citizen_phone
+        FROM complaints c JOIN users u ON c.user_id=u.id WHERE c.id=?
+    """, (complaint_id,)).fetchone()
+    if not complaint:
+        abort(404)
+    if session["role"] == "citizen" and complaint["user_id"] != session["user_id"]:
+        abort(403)
+    if session["role"] == "official" and complaint["assigned_to"] != session["user_id"]:
+        abort(403)
+    updates = db.execute("""
+        SELECT cu.*, u.name AS actor_name FROM complaint_updates cu
+        JOIN users u ON cu.changed_by=u.id WHERE cu.complaint_id=? ORDER BY cu.created_at ASC
+    """, (complaint_id,)).fetchall()
+    feedback = db.execute("SELECT * FROM feedback WHERE complaint_id=?", (complaint_id,)).fetchone()
+    officials = db.execute("SELECT id,name FROM users WHERE role='official' ORDER BY name").fetchall() if session["role"] == "admin" else []
+    return render_template("complaint_detail.html", complaint=complaint, updates=updates, feedback=feedback, officials=officials)
+
+
+@app.route("/notifications")
+@login_required
+@role_required("citizen")
+def notifications():
+    db = get_db()
+    db.execute("UPDATE notifications SET is_read=1 WHERE user_id=?", (session["user_id"],))
+    db.commit()
+    rows = db.execute("SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC", (session["user_id"],)).fetchall()
+    return render_template("notifications.html", notifications=rows)
+
+
+@app.route("/feedback/<int:complaint_id>", methods=["POST"])
+@login_required
+@role_required("citizen")
+def submit_feedback(complaint_id):
+    rating = request.form.get("rating", type=int)
+    comment = request.form.get("comment", "").strip()
+    db = get_db()
+    complaint = db.execute("SELECT * FROM complaints WHERE id=? AND user_id=?", (complaint_id, session["user_id"])).fetchone()
+    if not complaint or complaint["status"] != "Resolved":
+        abort(403)
+    if rating not in range(1, 6):
+        flash("Please select a rating from 1 to 5.", "danger")
+    else:
+        try:
+            db.execute("INSERT INTO feedback (complaint_id,user_id,rating,comment,created_at) VALUES (?,?,?,?,?)",
+                       (complaint_id, session["user_id"], rating, comment, now_text()))
+            db.commit()
+            flash("Thank you for your feedback!", "success")
+        except sqlite3.IntegrityError:
+            flash("Feedback has already been submitted for this complaint.", "warning")
+    return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
+
+@app.route("/admin")
+@login_required
+@role_required("admin", "official")
+def admin_dashboard():
+    db = get_db()
+    if session["role"] == "admin":
+        base_where, base_params = "", []
+    else:
+        base_where, base_params = " WHERE assigned_to=?", [session["user_id"]]
+    total = db.execute("SELECT COUNT(*) FROM complaints" + base_where, base_params).fetchone()[0]
+    counts = {}
+    for status in STATUSES:
+        sql = "SELECT COUNT(*) FROM complaints WHERE status=?"
+        params = [status]
+        if session["role"] == "official":
+            sql += " AND assigned_to=?"
+            params.append(session["user_id"])
+        counts[status] = db.execute(sql, params).fetchone()[0]
+    complaints = db.execute("""
+        SELECT c.*,u.name AS citizen_name FROM complaints c JOIN users u ON c.user_id=u.id
+    """ + ( " WHERE c.assigned_to=?" if session["role"] == "official" else "") + " ORDER BY c.created_at DESC LIMIT 10",
+        ([session["user_id"]] if session["role"] == "official" else [])).fetchall()
+    category_counts = db.execute("SELECT category,COUNT(*) AS amount FROM complaints GROUP BY category").fetchall()
+    officials = db.execute("SELECT id,name FROM users WHERE role='official' ORDER BY name").fetchall() if session["role"] == "admin" else []
+    return render_template("admin_dashboard.html", total=total, counts=counts, complaints=complaints, category_counts=category_counts, officials=officials)
+
+
+@app.route("/admin/complaints")
+@login_required
+@role_required("admin", "official")
+def manage_complaints():
+    db = get_db()
+    status = request.args.get("status", "")
+    category = request.args.get("category", "")
+    search = request.args.get("q", "").strip()
+    query = "SELECT c.*,u.name AS citizen_name FROM complaints c JOIN users u ON c.user_id=u.id WHERE 1=1"
+    params = []
+    if session["role"] == "official":
+        query += " AND c.assigned_to=?"
+        params.append(session["user_id"])
+    if status in STATUSES:
+        query += " AND c.status=?"
+        params.append(status)
+    if category in CATEGORIES:
+        query += " AND c.category=?"
+        params.append(category)
+    if search:
+        query += " AND (c.complaint_code LIKE ? OR c.title LIKE ? OR u.name LIKE ?)"
+        params.extend([f"%{search}%", f"%{search}%", f"%{search}%"])
+    query += " ORDER BY c.created_at DESC"
+    complaints = db.execute(query, params).fetchall()
+    return render_template("manage_complaints.html", complaints=complaints, selected_status=status, selected_category=category, search=search)
+
+
+@app.route("/admin/complaint/<int:complaint_id>/update", methods=["POST"])
+@login_required
+@role_required("admin", "official")
+def update_complaint(complaint_id):
+    db = get_db()
+    complaint = db.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+    if not complaint:
+        abort(404)
+    if session["role"] == "official" and complaint["assigned_to"] != session["user_id"]:
+        abort(403)
+    status = request.form.get("status", "")
+    remarks = request.form.get("remarks", "").strip()
+    if status not in STATUSES:
+        flash("Invalid complaint status.", "danger")
+        return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+    resolution_image = complaint["resolution_image"]
+    if status == "Resolved":
+        try:
+            resolution_image = save_image(request.files.get("resolution_image"), "resolution") or resolution_image
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+    resolved_at = now_text() if status == "Resolved" else None
+    db.execute("""
+        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=? WHERE id=?
+    """, (status, remarks, resolution_image, now_text(), resolved_at, complaint_id))
+    db.execute("""
+        INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
+        VALUES (?,?,?,?,?,?)
+    """, (complaint_id, session["user_id"], complaint["status"], status, remarks, now_text()))
+    create_notification(complaint["user_id"], complaint_id, f"Complaint {complaint['complaint_code']} status updated to {status}.")
+    db.commit()
+    flash("Complaint updated and citizen notified.", "success")
+    return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
+
+@app.route("/admin/complaint/<int:complaint_id>/assign", methods=["POST"])
+@login_required
+@role_required("admin")
+def assign_complaint(complaint_id):
+    official_id = request.form.get("official_id", type=int)
+    db = get_db()
+    official = db.execute("SELECT * FROM users WHERE id=? AND role='official'", (official_id,)).fetchone()
+    complaint = db.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+    if not official or not complaint:
+        flash("Select a valid official.", "danger")
+    else:
+        db.execute("UPDATE complaints SET assigned_to=?,updated_at=? WHERE id=?", (official_id, now_text(), complaint_id))
+        create_notification(complaint["user_id"], complaint_id, f"Your complaint {complaint['complaint_code']} has been assigned to an official.")
+        db.commit()
+        flash("Complaint assigned successfully.", "success")
+    return redirect(url_for("complaint_detail", complaint_id=complaint_id))
+
+
+@app.route("/admin/citizens")
+@login_required
+@role_required("admin")
+def citizens():
+    rows = get_db().execute("SELECT id,name,email,phone,village,created_at FROM users WHERE role='citizen' ORDER BY created_at DESC").fetchall()
+    return render_template("citizens.html", citizens=rows)
+
+
+@app.route("/admin/reports.csv")
+@login_required
+@role_required("admin")
+def export_report():
+    rows = get_db().execute("""
+        SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.priority,c.created_at,c.updated_at,u.name,u.phone
+        FROM complaints c JOIN users u ON c.user_id=u.id ORDER BY c.created_at DESC
+    """).fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Complaint ID","Title","Category","Village","Status","Priority","Submitted At","Updated At","Citizen","Phone"])
+    for row in rows:
+        writer.writerow(list(row))
+    response = make_response("\ufeff" + output.getvalue())
+    response.headers["Content-Disposition"] = "attachment; filename=gramseva_complaints.csv"
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    return response
+
+
+@app.route("/uploads/<path:filename>")
+@login_required
+def uploaded_file(filename):
+    # Verify that the requested file belongs to a complaint the current user may view.
+    db = get_db()
+    if session.get("role") == "admin":
+        allowed = db.execute(
+            "SELECT 1 FROM complaints WHERE image_filename=? OR resolution_image=? LIMIT 1",
+            (filename, filename)
+        ).fetchone()
+    elif session.get("role") == "official":
+        allowed = db.execute(
+            "SELECT 1 FROM complaints WHERE assigned_to=? AND (image_filename=? OR resolution_image=?) LIMIT 1",
+            (session["user_id"], filename, filename)
+        ).fetchone()
+    else:
+        allowed = db.execute(
+            "SELECT 1 FROM complaints WHERE user_id=? AND (image_filename=? OR resolution_image=?) LIMIT 1",
+            (session["user_id"], filename, filename)
+        ).fetchone()
+    if not allowed:
+        abort(403)
+    return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
+
+
+@app.errorhandler(403)
+def forbidden(error):
+    return render_template("error.html", code=403, message="You do not have permission to view this page."), 403
+
+
+@app.errorhandler(404)
+def not_found(error):
+    return render_template("error.html", code=404, message="The page or record you requested was not found."), 404
+
+
+@app.errorhandler(400)
+def bad_request(error):
+    return render_template("error.html", code=400, message=getattr(error, "description", "Invalid request.")), 400
+
+
+def create_admin(email, password, name="GramSeva Administrator"):
+    if not email or not password:
+        raise ValueError("Admin email and password are required.")
+    db = sqlite3.connect(DATABASE)
+    db.execute("PRAGMA foreign_keys = ON")
+    existing = db.execute("SELECT id FROM users WHERE email=?", (email.lower(),)).fetchone()
+    if existing:
+        db.execute("UPDATE users SET role='admin' WHERE email=?", (email.lower(),))
+    else:
+        db.execute("""
+            INSERT INTO users (name,email,phone,village,password_hash,role,created_at)
+            VALUES (?,?,?,?,?,'admin',?)
+        """, (name, email.lower(), "0000000000", "Panchayat Office", generate_password_hash(password), now_text()))
+    db.commit()
+    db.close()
+
+
+if __name__ == "__main__":
+    init_db()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "create-admin"])
+    args = parser.parse_args()
+    if args.command == "create-admin":
+        email = input("Admin email: ").strip().lower()
+        password = input("Admin password (minimum 12 characters): ")
+        if len(password) < 12:
+            raise SystemExit("Use at least 12 characters.")
+        create_admin(email, password)
+        print("Admin account created/updated. Start the server with: python app.py")
+    else:
+        app.run(debug=True)
