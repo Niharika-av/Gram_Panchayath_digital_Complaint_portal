@@ -20,7 +20,7 @@ DATABASE = BASE_DIR / "gramseva.db"
 UPLOAD_FOLDER = BASE_DIR / "uploads"
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
-OFFICIAL_EMAIL_DOMAIN = "@panchayath.gov.in"
+OFFICIAL_EMAIL_DOMAIN = "@panchayath.gov.in"  # Example display only; not enforced
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("GRAMSEVA_SECRET_KEY", "change-this-development-secret")
@@ -125,6 +125,9 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
     """)
     # Safe schema upgrades for databases created by earlier versions.
+    user_columns = {row[1] for row in db.execute("PRAGMA table_info(users)").fetchall()}
+    if "designation" not in user_columns:
+        db.execute("ALTER TABLE users ADD COLUMN designation TEXT")
     columns = {row[1] for row in db.execute("PRAGMA table_info(complaints)").fetchall()}
     for column, definition in {
         "proposed_status": "TEXT",
@@ -248,6 +251,39 @@ def register():
     return render_template("register.html")
 
 
+@app.route("/official-register", methods=["GET", "POST"])
+def official_register():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        phone = request.form.get("phone", "").strip()
+        village = request.form.get("village", "").strip()
+        designation = request.form.get("designation", "").strip()
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if not all([name, email, phone, village, designation, password, confirm_password]):
+            flash("Please complete all official registration fields.", "danger")
+            return render_template("official_register.html")
+        if len(password) < 8:
+            flash("Password must contain at least 8 characters.", "danger")
+            return render_template("official_register.html")
+        if password != confirm_password:
+            flash("Passwords do not match.", "danger")
+            return render_template("official_register.html")
+        try:
+            db = get_db()
+            db.execute("""
+                INSERT INTO users (name,email,phone,village,designation,password_hash,role,created_at)
+                VALUES (?,?,?,?,?,?, 'official',?)
+            """, (name, email, phone, village, designation, generate_password_hash(password), now_text()))
+            db.commit()
+            flash("Government official account created. You can now sign in.", "success")
+            return redirect(url_for("official_login"))
+        except sqlite3.IntegrityError:
+            flash("An account with this email already exists. Please sign in or use another email.", "danger")
+    return render_template("official_register.html")
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -272,8 +308,7 @@ def official_login():
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-        if (email.endswith(OFFICIAL_EMAIL_DOMAIN) and user and user["role"] in ("official", "admin")
-                and check_password_hash(user["password_hash"], password)):
+        if user and user["role"] in ("official", "admin") and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["name"] = user["name"]
@@ -633,19 +668,17 @@ def create_official_account():
     email = request.form.get("email", "").strip().lower()
     phone = request.form.get("phone", "").strip()
     village = request.form.get("village", "").strip()
+    designation = request.form.get("designation", "").strip()
     password = request.form.get("password", "")
-    if not all([name, email, phone, village]) or len(password) < 12:
-        flash("Complete all official details and use a password of at least 12 characters.", "danger")
-        return redirect(url_for("admin_dashboard"))
-    if not email.endswith(OFFICIAL_EMAIL_DOMAIN):
-        flash("Official email must use the @panchayath.gov.in domain (example: name@panchayath.gov.in).", "danger")
+    if not all([name, email, phone, village]) or len(password) < 8:
+        flash("Complete all official details and use a password of at least 8 characters.", "danger")
         return redirect(url_for("admin_dashboard"))
     db = get_db()
     try:
         db.execute("""
-            INSERT INTO users (name,email,phone,village,password_hash,role,created_at)
-            VALUES (?,?,?,?,?,'official',?)
-        """, (name, email, phone, village, generate_password_hash(password), now_text()))
+            INSERT INTO users (name,email,phone,village,designation,password_hash,role,created_at)
+            VALUES (?,?,?,?,?,?, 'official',?)
+        """, (name, email, phone, village, designation, generate_password_hash(password), now_text()))
         db.commit()
         flash("Government official account created. Share the login details securely.", "success")
     except sqlite3.IntegrityError:
@@ -724,8 +757,6 @@ def create_admin(email, password, name="GramSeva Administrator"):
     email = (email or "").strip().lower()
     if not email or not password:
         raise ValueError("Admin email and password are required.")
-    if not email.endswith(OFFICIAL_EMAIL_DOMAIN):
-        raise ValueError("Administrator email must end with @panchayath.gov.in.")
     db = sqlite3.connect(DATABASE)
     db.execute("PRAGMA foreign_keys = ON")
     existing = db.execute("SELECT id FROM users WHERE email=?", (email.lower(),)).fetchone()
