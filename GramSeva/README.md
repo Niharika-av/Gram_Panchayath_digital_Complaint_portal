@@ -16,8 +16,8 @@ A beginner-friendly full-stack college project built with **HTML, CSS, JavaScrip
 - Give feedback after a complaint is resolved
 
 ### Admin / Panchayat official
-- Separate government sign-in restricted to the `@panchayath.gov.in` email suffix
-- Administrator-created official accounts only
+- Separate official sign-in and self-registration
+- Officials can self-register; administrator-created official accounts are also supported
 - Shared English/Kannada language switch across the portal
 - Admin dashboard with complaint counts and category overview
 - Review, search and filter complaints
@@ -105,9 +105,9 @@ The SQLite database is created automatically when the application starts under G
 
 Save the environment variables and redeploy. The administrator account is created or promoted during application startup. Remove the admin email/password variables after the initial account has been created if you do not want them retained in the service environment. Keep the password private.
 
-The administrator signs in at `/official-login` using an email ending in `@panchayath.gov.in`. From the Admin Dashboard, use **Create government official account** to create official users. Official account email addresses must also end in `@panchayath.gov.in` (for example, `pdo@panchayath.gov.in`). The domain check is a format/allow-list check and does not independently verify employment or ownership of that email domain. Assign complaints to officials. Officials submit recommended status updates from assigned complaint details; those recommendations remain pending until an administrator approves them. Only administrator-approved updates are published in **Track Complaint**.
+Officials can register at `/official-register` using their name, email, phone, village/office, designation and password, then sign in at `/official-login`. The official account is saved in the shared `users` table with role `official`. Email addresses are not restricted to a particular domain. Assign complaints to officials. Officials submit recommended status updates from assigned complaint details; those recommendations remain pending until an administrator approves them. Only administrator-approved updates are published in **Track Complaint**.
 
-The public citizen login is separate at `/login`. The homepage presents both citizen and government sign-in choices together. Use the **ಕನ್ನಡ** button in the header to switch between English and Kannada; the choice is remembered in the browser.
+The public citizen login is separate at `/login`. Citizen and official accounts use the same basic profile fields; official accounts also record a designation. The homepage presents both citizen and government sign-in choices together. Use the **ಕನ್ನಡ** button in the header to switch between English and Kannada; the choice is remembered in the browser.
 
 ### 6. Start the website
 ```bash
