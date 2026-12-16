@@ -252,7 +252,7 @@ def login():
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-        if user and check_password_hash(user["password_hash"], password):
+        if user and user["role"] == "citizen" and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["name"] = user["name"]
@@ -260,7 +260,7 @@ def login():
             session["_csrf_token"] = secrets.token_hex(16)
             flash(f"Welcome, {user['name']}!", "success")
             return redirect(url_for("admin_dashboard") if user["role"] in ("admin", "official") else url_for("dashboard"))
-        flash("Invalid email or password.", "danger")
+        flash("Invalid citizen email or password. Government officials must use the Government Official login.", "danger")
     return render_template("login.html")
 
 
