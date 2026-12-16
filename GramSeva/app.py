@@ -20,6 +20,7 @@ DATABASE = BASE_DIR / "gramseva.db"
 UPLOAD_FOLDER = BASE_DIR / "uploads"
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+OFFICIAL_EMAIL_DOMAIN = "@panchayath.gov.in"
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("GRAMSEVA_SECRET_KEY", "change-this-development-secret")
@@ -271,7 +272,8 @@ def official_login():
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-        if user and user["role"] in ("official", "admin") and check_password_hash(user["password_hash"], password):
+        if (email.endswith(OFFICIAL_EMAIL_DOMAIN) and user and user["role"] in ("official", "admin")
+                and check_password_hash(user["password_hash"], password)):
             session.clear()
             session["user_id"] = user["id"]
             session["name"] = user["name"]
@@ -635,6 +637,9 @@ def create_official_account():
     if not all([name, email, phone, village]) or len(password) < 12:
         flash("Complete all official details and use a password of at least 12 characters.", "danger")
         return redirect(url_for("admin_dashboard"))
+    if not email.endswith(OFFICIAL_EMAIL_DOMAIN):
+        flash("Official email must use the @panchayath.gov.in domain (example: name@panchayath.gov.in).", "danger")
+        return redirect(url_for("admin_dashboard"))
     db = get_db()
     try:
         db.execute("""
@@ -716,8 +721,11 @@ def bad_request(error):
 
 
 def create_admin(email, password, name="GramSeva Administrator"):
+    email = (email or "").strip().lower()
     if not email or not password:
         raise ValueError("Admin email and password are required.")
+    if not email.endswith(OFFICIAL_EMAIL_DOMAIN):
+        raise ValueError("Administrator email must end with @panchayath.gov.in.")
     db = sqlite3.connect(DATABASE)
     db.execute("PRAGMA foreign_keys = ON")
     existing = db.execute("SELECT id FROM users WHERE email=?", (email.lower(),)).fetchone()
