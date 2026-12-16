@@ -130,6 +130,7 @@ def init_db():
         "proposed_remarks": "TEXT",
         "proposed_by": "INTEGER",
         "proposed_at": "TEXT",
+        "proposed_resolution_image": "TEXT",
     }.items():
         if column not in columns:
             db.execute(f"ALTER TABLE complaints ADD COLUMN {column} {definition}")
@@ -536,15 +537,15 @@ def update_complaint(complaint_id):
     if session["role"] == "official":
         # Officials submit recommendations; citizens cannot see them until admin approval.
         db.execute("""
-            UPDATE complaints SET proposed_status=?,proposed_remarks=?,proposed_by=?,proposed_at=? WHERE id=?
-        """, (status, remarks, session["user_id"], now_text(), complaint_id))
+            UPDATE complaints SET proposed_status=?,proposed_remarks=?,proposed_by=?,proposed_at=?,proposed_resolution_image=? WHERE id=?
+        """, (status, remarks, session["user_id"], now_text(), resolution_image if request.files.get("resolution_image") and request.files["resolution_image"].filename else complaint["proposed_resolution_image"], complaint_id))
         db.commit()
         flash("Recommendation submitted to the higher official for approval. It is not yet visible to citizens.", "success")
         return redirect(url_for("complaint_detail", complaint_id=complaint_id))
 
     resolved_at = now_text() if status == "Resolved" else None
     db.execute("""
-        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=?,proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL WHERE id=?
+        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=?,proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL,proposed_resolution_image=NULL WHERE id=?
     """, (status, remarks, resolution_image, now_text(), resolved_at, complaint_id))
     db.execute("""
         INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
@@ -569,13 +570,13 @@ def approve_official_update(complaint_id):
         flash("There is no valid pending recommendation to approve.", "warning")
         return redirect(url_for("complaint_detail", complaint_id=complaint_id))
     remarks = complaint["proposed_remarks"] or ""
-    resolution_image = complaint["resolution_image"]
+    resolution_image = complaint["proposed_resolution_image"] or complaint["resolution_image"]
     resolved_at = now_text() if proposed_status == "Resolved" else None
     db.execute("""
-        UPDATE complaints SET status=?,official_remarks=?,updated_at=?,resolved_at=?,
-        proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL
+        UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=?,
+        proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL,proposed_resolution_image=NULL
         WHERE id=?
-    """, (proposed_status, remarks, now_text(), resolved_at, complaint_id))
+    """, (proposed_status, remarks, resolution_image, now_text(), resolved_at, complaint_id))
     db.execute("""
         INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
         VALUES (?,?,?,?,?,?)
@@ -596,7 +597,7 @@ def reject_official_update(complaint_id):
     if not complaint:
         abort(404)
     db.execute("""
-        UPDATE complaints SET proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL
+        UPDATE complaints SET proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL,proposed_resolution_image=NULL
         WHERE id=?
     """, (complaint_id,))
     db.commit()
