@@ -609,8 +609,12 @@ def create_admin(email, password, name="GramSeva Administrator"):
     db.close()
 
 
+# Initialize the database whenever this module is loaded, including under Gunicorn.
+# CREATE TABLE IF NOT EXISTS keeps this safe on subsequent application starts.
+init_db()
+
+
 if __name__ == "__main__":
-    init_db()
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", default="run", choices=["run", "create-admin"])
     args = parser.parse_args()
