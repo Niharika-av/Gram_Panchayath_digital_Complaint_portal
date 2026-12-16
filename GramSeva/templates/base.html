@@ -17,6 +17,7 @@
   <nav class="nav-links" id="mainNav">
     <a href="{{ url_for('index') }}">Home</a>
     <a href="{{ url_for('track') }}">Track Complaint</a>
+    {% if not session.get('user_id') %}<a href="{{ url_for('official_login') }}">Government Official</a>{% endif %}
     {% if session.get('role') == 'citizen' %}
       <a href="{{ url_for('dashboard') }}">Dashboard</a>
       <a href="{{ url_for('new_complaint') }}">Report an Issue</a>
