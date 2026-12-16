@@ -183,3 +183,12 @@ Create the GitHub repository first. Replace `YOUR-USERNAME` with your GitHub use
 - **Complaint ID** is generated when a complaint is saved, so citizens can refer to it.
 - **Status history** records who changed a complaint and when.
 - **Role-based access** separates citizen features from admin/official features.
+
+
+## Render data persistence (required)
+
+The application stores SQLite data and uploaded complaint images under `GRAMSEVA_DATA_DIR`. For durable storage on Render, attach a persistent disk to the web service with mount path `/var/data`, then add the environment variable `GRAMSEVA_DATA_DIR=/var/data`. Also set a stable, secret `GRAMSEVA_SECRET_KEY` in Render so signed login sessions remain valid across restarts and deploys. The application configures a 30-day permanent session; logging out explicitly ends that session.
+
+Render Free web services do not support persistent disks. For a free service, use an external database such as Render Postgres (check its current expiry/plan terms) or another managed PostgreSQL provider and migrate the application database code before relying on it for long-term records. Do not assume SQLite on the default service filesystem is durable.
+
+When a persistent disk is configured, the app attempts a one-time copy of an existing local `gramseva.db` and `uploads` directory into the mounted data directory if the target database does not already exist. This cannot recover data that Render has already erased from an earlier ephemeral instance.
