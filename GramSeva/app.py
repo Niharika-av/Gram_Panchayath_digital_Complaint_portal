@@ -137,7 +137,7 @@ def init_db():
         if psycopg is None:
             raise RuntimeError("PostgreSQL is configured but psycopg is not installed.")
         db = PostgresConnection(DATABASE_URL)
-        db.execute("""
+        schema = """
             CREATE TABLE IF NOT EXISTS users (
                 id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
                 phone TEXT NOT NULL, village TEXT NOT NULL, password_hash TEXT NOT NULL,
@@ -176,7 +176,10 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_complaints_user ON complaints(user_id);
             CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);
             CREATE INDEX IF NOT EXISTS idx_complaints_category ON complaints(category);
-        """)
+        """
+        for statement in schema.split(";"):
+            if statement.strip():
+                db.execute(statement)
         db.commit()
         db.close()
         return
