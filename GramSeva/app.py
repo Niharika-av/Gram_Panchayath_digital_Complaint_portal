@@ -2,7 +2,6 @@ import os
 import csv
 import io
 import sqlite3
-import io
 import shutil
 import secrets
 import argparse
@@ -19,10 +18,8 @@ from werkzeug.utils import secure_filename
 
 try:
     import psycopg
-    from psycopg.rows import dict_row
-except ImportError:
+    except ImportError:
     psycopg = None
-    dict_row = None
 
 BASE_DIR = Path(__file__).resolve().parent
 # On Render, set GRAMSEVA_DATA_DIR=/var/data and attach a persistent disk there.
@@ -97,7 +94,7 @@ class PostgresConnection:
 
     def execute(self, sql, params=()):
         statement = sql.strip()
-        wants_id = statement.lower().startswith("insert into complaints ")
+        wants_id = statement.lower().startswith("insert into complaints")
         if wants_id and " returning " not in statement.lower():
             statement += " RETURNING id"
         cursor = self.connection.cursor()
