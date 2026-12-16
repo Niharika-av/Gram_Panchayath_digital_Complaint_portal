@@ -2,6 +2,7 @@ import os
 import csv
 import io
 import sqlite3
+import shutil
 import secrets
 import argparse
 from datetime import datetime, timedelta
@@ -22,6 +23,17 @@ DATA_DIR = Path(os.environ.get("GRAMSEVA_DATA_DIR", str(BASE_DIR))).expanduser()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE = DATA_DIR / "gramseva.db"
 UPLOAD_FOLDER = DATA_DIR / "uploads"
+
+# One-time migration into the persistent Render disk, preserving the previous database.
+LEGACY_DATABASE = BASE_DIR / "gramseva.db"
+LEGACY_UPLOADS = BASE_DIR / "uploads"
+if DATABASE != LEGACY_DATABASE and not DATABASE.exists() and LEGACY_DATABASE.exists():
+    shutil.copy2(LEGACY_DATABASE, DATABASE)
+if UPLOAD_FOLDER != LEGACY_UPLOADS and LEGACY_UPLOADS.exists():
+    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+    for legacy_file in LEGACY_UPLOADS.iterdir():
+        if legacy_file.is_file() and not (UPLOAD_FOLDER / legacy_file.name).exists():
+            shutil.copy2(legacy_file, UPLOAD_FOLDER / legacy_file.name)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 OFFICIAL_EMAIL_DOMAIN = "@panchayath.gov.in"  # Example display only; not enforced
@@ -321,6 +333,7 @@ def official_login():
         user = get_db().execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
         if user and user["role"] in ("official", "admin") and check_password_hash(user["password_hash"], password):
             session.clear()
+            session.permanent = True
             session["user_id"] = user["id"]
             session["name"] = user["name"]
             session["role"] = user["role"]
