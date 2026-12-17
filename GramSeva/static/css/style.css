@@ -5,3 +5,21 @@
 
 /* Bilingual portal access cards and language selector */
 .language-toggle{border:1px solid #dce5dd;background:#fff;color:var(--green);border-radius:8px;padding:8px 12px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}.access-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;max-width:950px;margin:28px auto 0}.access-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;box-shadow:var(--shadow);display:flex;flex-direction:column;align-items:flex-start;gap:10px}.access-card.official-access{background:#f8fbf8;border-color:#cbdccc}.access-icon{font-size:38px}.access-card h3{font:800 21px Manrope;margin:0}.access-card p{font-size:13px;color:var(--muted);line-height:1.7;margin:0}.access-actions{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-top:auto;padding-top:12px}.access-actions small{font-size:10px;color:var(--muted)}@media(max-width:680px){.access-grid{grid-template-columns:1fr}.language-toggle{padding:7px 9px;font-size:11px}}
+
+
+/* Polished complaint status editor */
+.status-editor-panel{padding:26px;background:linear-gradient(135deg,#fff 0%,#f7fbf7 100%);border-color:#dcebdd;box-shadow:0 12px 34px #14532d0d}
+.status-editor-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding-bottom:20px;margin-bottom:22px;border-bottom:1px solid #e6eee7}
+.status-editor-heading h2{font:800 21px Manrope,sans-serif;margin:7px 0 5px}
+.status-editor-heading p{max-width:560px;line-height:1.65;margin:0}
+.status-editor-form{gap:20px;margin-bottom:0}
+.status-editor-form .status-field{display:grid;gap:9px;color:#34483a;font-size:12px;font-weight:800}
+.status-editor-form .status-field small{font-size:10px;font-weight:500;color:#849187;line-height:1.5}
+.status-editor-form select,.status-editor-form textarea,.status-editor-form input[type=file]{width:100%;padding:13px 14px;border:1px solid #d8e5da;border-radius:11px;background:#fff;color:#26382b;font:500 13px 'DM Sans',sans-serif;outline:none;transition:border-color .2s,box-shadow .2s}
+.status-editor-form select{min-height:46px;cursor:pointer}
+.status-editor-form textarea{resize:vertical;min-height:112px;line-height:1.6}
+.status-editor-form input[type=file]{font-size:11px;background:#fbfdfb}
+.status-editor-form select:focus,.status-editor-form textarea:focus,.status-editor-form input:focus{border-color:#55a66a;box-shadow:0 0 0 4px #16a34a12}
+.status-editor-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding-top:4px}
+.status-editor-actions .btn{min-width:190px;justify-content:center}
+@media(max-width:680px){.status-editor-panel{padding:18px}.status-editor-heading{flex-direction:column}.status-editor-actions{align-items:flex-start}.status-editor-actions .btn{width:100%}}
