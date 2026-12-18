@@ -603,28 +603,32 @@ def my_complaints():
 
 
 @app.route("/track", methods=["GET", "POST"])
+@login_required
+@role_required("citizen")
 def track():
+    # Tracking is private: a signed-in citizen can only look up their own complaint.
     complaint = None
+    updates = []
     if request.method == "POST":
         code = request.form.get("complaint_code", "").strip().upper()
-        phone = request.form.get("phone", "").strip()
         db = get_db()
         complaint = db.execute("""
-            SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.created_at,c.updated_at,c.official_remarks,c.resolved_at,u.phone
-            FROM complaints c JOIN users u ON c.user_id=u.id
-            WHERE c.complaint_code=? AND u.phone=?
-        """, (code, phone)).fetchone()
+            SELECT complaint_code,title,category,village,status,created_at,updated_at,official_remarks,resolved_at
+            FROM complaints
+            WHERE complaint_code=? AND user_id=?
+        """, (code, session["user_id"])).fetchone()
         if not complaint:
-            flash("No matching complaint found. Check the reference ID and registered mobile number.", "danger")
+            flash("No matching complaint was found in your account.", "danger")
         else:
-            # This history contains only changes approved by an administrator.
             updates = db.execute("""
                 SELECT cu.new_status, cu.remarks, cu.created_at, actor.name AS actor_name
-                FROM complaint_updates cu JOIN users actor ON actor.id=cu.changed_by
+                FROM complaint_updates cu
+                JOIN users actor ON actor.id=cu.changed_by
                 JOIN complaints c ON c.id=cu.complaint_id
-                WHERE c.complaint_code=? ORDER BY cu.created_at ASC, cu.id ASC
-            """, (code,)).fetchall()
-    return render_template("track.html", complaint=complaint, updates=updates if complaint else [])
+                WHERE c.complaint_code=? AND c.user_id=?
+                ORDER BY cu.created_at ASC, cu.id ASC
+            """, (code, session["user_id"])).fetchall()
+    return render_template("track.html", complaint=complaint, updates=updates)
 
 
 @app.route("/complaint/<int:complaint_id>")
@@ -690,8 +694,7 @@ def submit_feedback(complaint_id):
 @role_required("admin", "official")
 def admin_dashboard():
     db = get_db()
-    # Both administrators and officials can see every submitted complaint.
-    # Official recommendations still require administrator approval before publication.
+    # Officials and administrators can review submitted complaints; citizens only see their own.
     base_where, base_params = "", []
     total = db.execute("SELECT COUNT(*) FROM complaints" + base_where, base_params).fetchone()[0]
     counts = {}
@@ -756,15 +759,7 @@ def update_complaint(complaint_id):
         except ValueError as exc:
             flash(str(exc), "danger")
             return redirect(url_for("complaint_detail", complaint_id=complaint_id))
-    if session["role"] == "official":
-        # Officials submit recommendations; citizens cannot see them until admin approval.
-        db.execute("""
-            UPDATE complaints SET proposed_status=?,proposed_remarks=?,proposed_by=?,proposed_at=?,proposed_resolution_image=? WHERE id=?
-        """, (status, remarks, session["user_id"], now_text(), resolution_image if request.files.get("resolution_image") and request.files["resolution_image"].filename else complaint["proposed_resolution_image"], complaint_id))
-        db.commit()
-        flash("Recommendation submitted to the higher official for approval. It is not yet visible to citizens.", "success")
-        return redirect(url_for("complaint_detail", complaint_id=complaint_id))
-
+    # Official and administrator updates are published immediately to the complaint owner.
     resolved_at = now_text() if status == "Resolved" else None
     db.execute("""
         UPDATE complaints SET status=?,official_remarks=?,resolution_image=?,updated_at=?,resolved_at=?,proposed_status=NULL,proposed_remarks=NULL,proposed_by=NULL,proposed_at=NULL,proposed_resolution_image=NULL WHERE id=?
