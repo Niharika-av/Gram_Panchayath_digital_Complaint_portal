@@ -75,7 +75,11 @@ class HybridRow(dict):
 
 
 def postgres_row(cursor):
-    """Build psycopg's row maker using the cursor's column names."""
+    """Build a compatible row maker for queries with and without result rows."""
+    # PostgreSQL commands such as CREATE TABLE and ALTER TABLE have no
+    # cursor.description. Psycopg still calls the row factory for them.
+    if cursor.description is None:
+        return lambda values: values
     column_names = [column.name for column in cursor.description]
     return lambda values: HybridRow(zip(column_names, values))
 
