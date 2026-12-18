@@ -179,16 +179,20 @@ Create the GitHub repository first. Replace `YOUR-USERNAME` with your GitHub use
 - **CSS** controls layout, colours and responsive design.
 - **JavaScript** handles small browser interactions such as the mobile menu, file name preview and help assistant.
 - **Python Flask** receives browser requests, validates input, checks login sessions and runs application logic.
-- **SQLite** permanently stores users, complaints, status history, notifications and feedback.
+- **SQLite locally / Neon PostgreSQL on Render** stores user accounts, complaint records, status history, notifications, feedback and uploaded image data.
 - **Complaint ID** is generated when a complaint is saved, so citizens can refer to it.
 - **Status history** records who changed a complaint and when.
 - **Role-based access** separates citizen features from admin/official features.
 
 
-## Render data persistence (required)
+## Render data persistence with Neon PostgreSQL (required)
 
-The application stores SQLite data and uploaded complaint images under `GRAMSEVA_DATA_DIR`. For durable storage on Render, attach a persistent disk to the web service with mount path `/var/data`, then add the environment variable `GRAMSEVA_DATA_DIR=/var/data`. Also set a stable, secret `GRAMSEVA_SECRET_KEY` in Render so signed login sessions remain valid across restarts and deploys. The application configures a 30-day permanent session; logging out explicitly ends that session.
+On Render, GramSeva must use Neon PostgreSQL through the `DATABASE_URL` environment variable. Add the Neon connection string in **Render → your web service → Environment** with the exact variable name `DATABASE_URL`, then redeploy. The application now refuses to silently use temporary SQLite storage on Render if `DATABASE_URL` is missing. It also creates/upgrades the PostgreSQL tables when the service starts.
 
-Render Free web services do not support persistent disks. For a free service, use an external database such as Render Postgres (check its current expiry/plan terms) or another managed PostgreSQL provider and migrate the application database code before relying on it for long-term records. Do not assume SQLite on the default service filesystem is durable.
+Set a long, random, private `GRAMSEVA_SECRET_KEY` in Render and keep the same value across deploys. This signs the login session cookie. User accounts, password hashes, complaints, complaint updates, notifications, and uploaded image bytes are stored in the PostgreSQL database. Passwords are stored as secure hashes, never as plain text.
 
-When a persistent disk is configured, the app attempts a one-time copy of an existing local `gramseva.db` and `uploads` directory into the mounted data directory if the target database does not already exist. This cannot recover data that Render has already erased from an earlier ephemeral instance.
+The permanent database account can be used from different devices: each device must sign in with the same registered email and password. A browser's existing login session is not automatically shared with another device. The app's permanent login session is configured for 30 days unless the user logs out or clears browser data.
+
+After deployment, open `/health/storage` on the website. It should report `OK - database connection working - Neon PostgreSQL`. If it reports SQLite, do not submit real complaints; check the Render environment variable and deployment logs.
+
+Important: records created in an old local/temporary SQLite database are not automatically copied into Neon. They need a separate migration while that old database file is still available.
