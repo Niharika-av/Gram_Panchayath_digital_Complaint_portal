@@ -674,7 +674,7 @@ def submit_feedback(complaint_id):
                        (complaint_id, session["user_id"], rating, comment, now_text()))
             db.commit()
             flash("Thank you for your feedback!", "success")
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, psycopg.IntegrityError if psycopg else sqlite3.IntegrityError):
             flash("Feedback has already been submitted for this complaint.", "warning")
     return redirect(url_for("complaint_detail", complaint_id=complaint_id))
 
@@ -860,7 +860,7 @@ def create_official_account():
         """, (name, email, phone, village, designation, generate_password_hash(password), now_text()))
         db.commit()
         flash("Government official account created. Share the login details securely.", "success")
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg.IntegrityError if psycopg else sqlite3.IntegrityError):
         flash("An account with this email already exists.", "danger")
     return redirect(url_for("admin_dashboard"))
 
