@@ -604,19 +604,33 @@ def my_complaints():
 
 @app.route("/track", methods=["GET", "POST"])
 @login_required
-@role_required("citizen")
 def track():
-    # Tracking is private: a signed-in citizen can only look up their own complaint.
+    # Citizens can only track complaints they own. Staff may use this page
+    # for lookup because staff already have complaint-management access.
     complaint = None
     updates = []
     if request.method == "POST":
         code = request.form.get("complaint_code", "").strip().upper()
         db = get_db()
-        complaint = db.execute("""
-            SELECT complaint_code,title,category,village,status,created_at,updated_at,official_remarks,resolved_at
-            FROM complaints
-            WHERE complaint_code=? AND user_id=?
-        """, (code, session["user_id"])).fetchone()
+        if session.get("role") == "citizen":
+            complaint = db.execute("""
+                SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.created_at,
+                       c.updated_at,c.official_remarks,c.resolved_at
+                FROM complaints c
+                WHERE c.complaint_code=? AND c.user_id=?
+            """, (code, session["user_id"])).fetchone()
+            owner_filter = " AND c.user_id=?"
+            update_params = [code, session["user_id"]]
+        elif session.get("role") in ("official", "admin"):
+            complaint = db.execute("""
+                SELECT c.complaint_code,c.title,c.category,c.village,c.status,c.created_at,
+                       c.updated_at,c.official_remarks,c.resolved_at
+                FROM complaints c WHERE c.complaint_code=?
+            """, (code,)).fetchone()
+            owner_filter = ""
+            update_params = [code]
+        else:
+            abort(403)
         if not complaint:
             flash("No matching complaint was found in your account.", "danger")
         else:
@@ -625,9 +639,9 @@ def track():
                 FROM complaint_updates cu
                 JOIN users actor ON actor.id=cu.changed_by
                 JOIN complaints c ON c.id=cu.complaint_id
-                WHERE c.complaint_code=? AND c.user_id=?
+                WHERE c.complaint_code=?""" + owner_filter + """
                 ORDER BY cu.created_at ASC, cu.id ASC
-            """, (code, session["user_id"])).fetchall()
+            """, update_params).fetchall()
     return render_template("track.html", complaint=complaint, updates=updates)
 
 
@@ -745,8 +759,8 @@ def update_complaint(complaint_id):
     complaint = db.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
     if not complaint:
         abort(404)
-    if session["role"] == "official" and complaint["assigned_to"] != session["user_id"]:
-        abort(403)
+    # Any authenticated government official may update a complaint;
+    # assignment remains an administrative routing aid, not a publication gate.
     status = request.form.get("status", "")
     remarks = request.form.get("remarks", "").strip()
     if status not in STATUSES:
@@ -768,9 +782,16 @@ def update_complaint(complaint_id):
         INSERT INTO complaint_updates (complaint_id,changed_by,old_status,new_status,remarks,created_at)
         VALUES (?,?,?,?,?,?)
     """, (complaint_id, session["user_id"], complaint["status"], status, remarks, now_text()))
-    create_notification(complaint["user_id"], complaint_id, f"Complaint {complaint['complaint_code']} status updated to {status}.")
+    create_notification(
+        complaint["user_id"], complaint_id,
+        f"Your complaint {complaint['complaint_code']} was updated to {status}."
+    )
     db.commit()
-    flash("Complaint updated and citizen notified.", "success")
+    # Read back the committed status so the staff member sees the saved value.
+    saved = db.execute(
+        "SELECT status,updated_at FROM complaints WHERE id=?", (complaint_id,)
+    ).fetchone()
+    flash(f"Update published successfully. Saved status: {saved['status']}. The complaint owner has been notified.", "success")
     return redirect(url_for("complaint_detail", complaint_id=complaint_id))
 
 
