@@ -74,8 +74,10 @@ class HybridRow(dict):
         return super().__getitem__(key)
 
 
-def postgres_row(cursor, values):
-    return HybridRow((column.name, value) for column, value in zip(cursor.description, values))
+def postgres_row(cursor):
+    """Build psycopg's row maker using the cursor's column names."""
+    column_names = [column.name for column in cursor.description]
+    return lambda values: HybridRow(zip(column_names, values))
 
 
 class PostgresCursor:
