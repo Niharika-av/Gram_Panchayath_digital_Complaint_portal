@@ -12,7 +12,7 @@
     <span class="eyebrow">GRAMSEVA GOVERNMENT WORKSPACE</span>
     <h2>Official sign in</h2>
     <p class="muted">Use the email address and password you entered when registering as an official.</p>
-    <form method="post" class="form-stack">
+    <form method="post" action="{{ url_for('official_login') }}" class="form-stack">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
       <label>Official email address<input type="email" name="email" placeholder="your official email address" required></label>
       <label>Password<input type="password" name="password" placeholder="Enter your password" required></label>
