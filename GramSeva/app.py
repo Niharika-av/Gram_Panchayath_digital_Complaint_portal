@@ -18,7 +18,7 @@ from werkzeug.utils import secure_filename
 
 try:
     import psycopg
-    except ImportError:
+except ImportError:
     psycopg = None
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -27,6 +27,14 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("GRAMSEVA_DATA_DIR", str(BASE_DIR))).expanduser()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+IS_RENDER = os.environ.get("RENDER", "").strip().lower() == "true"
+# Never silently fall back to temporary SQLite storage on Render. Doing so makes
+# accounts and complaints disappear after a restart or when another instance serves a request.
+if IS_RENDER and not DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL is missing on Render. Add your Neon PostgreSQL connection string "
+        "in the Render service Environment settings. GramSeva will not use temporary SQLite on Render."
+    )
 DATABASE = DATA_DIR / "gramseva.db"
 UPLOAD_FOLDER = DATA_DIR / "uploads"
 
@@ -180,8 +188,22 @@ def init_db():
         for statement in schema.split(";"):
             if statement.strip():
                 db.execute(statement)
+
+        # Upgrade databases created by earlier GramSeva versions as well.
+        # IF NOT EXISTS makes these safe to run on every application start.
+        db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS designation TEXT")
+        for column, definition in {
+            "proposed_status": "TEXT",
+            "proposed_remarks": "TEXT",
+            "proposed_by": "INTEGER",
+            "proposed_at": "TEXT",
+            "proposed_resolution_image": "TEXT",
+        }.items():
+            db.execute(f"ALTER TABLE complaints ADD COLUMN IF NOT EXISTS {column} {definition}")
+
         db.commit()
         db.close()
+        print("GramSeva database connected successfully: Neon PostgreSQL")
         return
 
     db = sqlite3.connect(DATABASE)
@@ -283,6 +305,7 @@ def init_db():
             db.execute(f"ALTER TABLE complaints ADD COLUMN {column} {definition}")
     db.commit()
     db.close()
+    print("GramSeva database initialized: local SQLite (local development only)")
 
 
 def now_text():
@@ -363,6 +386,16 @@ def create_notification(user_id, complaint_id, message):
     )
 
 
+@app.route("/health/storage")
+def storage_health():
+    # Safe diagnostic endpoint: confirms which database this running service uses
+    # without exposing connection strings, credentials, or citizen information.
+    db = get_db()
+    db.execute("SELECT 1").fetchone()
+    backend = "Neon PostgreSQL" if DATABASE_URL else "local SQLite (not persistent on Render)"
+    return f"OK - database connection working - {backend}", 200
+
+
 @app.route("/")
 def index():
     db = get_db()
@@ -430,7 +463,7 @@ def official_register():
             db.commit()
             flash("Government official account created. You can now sign in.", "success")
             return redirect(url_for("official_login"))
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, psycopg.IntegrityError if psycopg else sqlite3.IntegrityError):
             flash("An account with this email already exists. Please sign in or use another email.", "danger")
     return render_template("official_register.html")
 
